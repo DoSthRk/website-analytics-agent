@@ -131,7 +131,7 @@ PRODUCT_METRICS = MetricSet(
         Ratio("google_share", "Google 渠道占比", "google_organic_sessions", "clean_landing_sessions",
               "Google 自然进站会话 ÷ 剔除疑似爬虫后的全部落地会话；零散爬虫多的周期会偏低；观察期内不触发异常提醒", alert=False),
         Ratio("google_arrival_rate", "Google 点击到站率", "google_organic_sessions", "clicks",
-              "Google 自然进站会话 ÷ Search Console 点击；通常在 100%-125%，一次点击可产生多次会话", alert=False, change=False),
+              "Google 自然进站会话 ÷ Search Console 点击；通常在 90%-125%：一次点击可产生多次会话，爬虫多的月份会连带剔除少量真实访问", alert=False, change=False),
         Ratio("engaged_rate", "有效会话率", "engaged_sessions", "clean_landing_sessions",
               "有效会话 ÷ 剔除疑似爬虫后的落地会话；观察期内不触发异常提醒", alert=False),
         Ratio("inquiry_ratio", "询盘转化率（规模对照）", "accepted_inquiries", "engaged_sessions", "跨来源规模对照，不能证明询盘来自这些会话"),
