@@ -58,3 +58,21 @@ def test_layout_rows_fill_the_grid():
     manifest["dashboards"][0]["layout"]["rows"][0][0][1] = 6
     with pytest.raises(ValueError, match="fill 12 columns"):
         _module().validate_manifest(manifest, period_contract())
+
+
+def test_live_blocks_reads_every_page():
+    pages = {None: {"blocks": [{"name": f"b{i}"} for i in range(20)], "has_more": True, "page_token": "p2"},
+             "p2": {"blocks": [{"name": "b20"}], "has_more": False}}
+    calls = []
+
+    def run(command):
+        token = command[command.index("--page-token") + 1] if "--page-token" in command else None
+        calls.append(command)
+        return {"data": pages[token]}
+
+    blocks = _module().live_blocks(["lark-cli", "base", "+dashboard-block-list"], run)
+    assert [block["name"] for block in blocks] == [f"b{i}" for i in range(21)]
+    assert all("--page-size" in command for command in calls) and len(calls) == 2
+
+    with pytest.raises(RuntimeError, match="no page token"):
+        _module().live_blocks(["x"], lambda command: {"data": {"blocks": [], "has_more": True}})

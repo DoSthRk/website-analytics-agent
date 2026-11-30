@@ -107,6 +107,21 @@ def _find_id(result: dict[str, Any], kind: str, prefix: str) -> str:
     raise RuntimeError(f"{kind} create response did not contain an ID")
 
 
+def live_blocks(command: list[str], run: Any = None) -> list[dict[str, Any]]:
+    """Every block of a dashboard; the list API returns 20 per page by default."""
+    run = run or run_lark
+    blocks: list[dict[str, Any]] = []
+    token = None
+    while True:
+        data = _data(run([*command, "--page-size", "100", *(["--page-token", token] if token else [])]))
+        blocks += [item for item in data.get("blocks") or data.get("items") or [] if isinstance(item, dict)]
+        token = data.get("page_token")
+        if not data.get("has_more"):
+            return blocks
+        if not isinstance(token, str) or not token:
+            raise RuntimeError("dashboard block list has more pages but no page token")
+
+
 def main() -> int:
     args = _arguments()
     manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
@@ -132,8 +147,7 @@ def main() -> int:
             if not args.reuse_existing:
                 raise SystemExit(f"dashboard {name!r} already exists; pass --reuse-existing to resume it")
             dashboard_id = existing[name]
-            blocks = run_lark([*runtime, "base", "+dashboard-block-list", *common, "--dashboard-id", dashboard_id])
-            for item in _data(blocks).get("blocks") or _data(blocks).get("items") or []:
+            for item in live_blocks([*runtime, "base", "+dashboard-block-list", *common, "--dashboard-id", dashboard_id]):
                 block_name = item.get("block_name") or item.get("name")
                 if block_name in reused_blocks:
                     raise SystemExit(f"duplicate live block name {block_name!r}")
