@@ -6,7 +6,8 @@
 3. Fetch the GA4 crawler fingerprint report for the same days (read-only) and
    save it to the fingerprint store.
 4. Rebuild every period row from the store and write only changed rows; the
-   cleaned product landing sessions come from the crawler rule.
+   cleaned product landing sessions and the Google organic share come from
+   the crawler rule applied to that report.
 5. With --alert-config, send the weekly anomaly digest to the ops group once
    per complete week, after the write was read back.
 

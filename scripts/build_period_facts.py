@@ -19,7 +19,7 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from website_analytics.daily_facts_store import load_days, merge_recompute_outputs  # noqa: E402
 from website_analytics.period_facts import build_period_facts, load_exclusions  # noqa: E402
-from website_analytics.period_facts_job import crawler_for  # noqa: E402
+from website_analytics.period_facts_job import landing_shares_for  # noqa: E402
 from website_analytics.product_mapping import load_product_mapping  # noqa: E402
 
 
@@ -52,7 +52,7 @@ def main() -> int:
         funnel_daily=daily["product_funnel_daily"],
         overview_daily=daily["overview_daily"],
         last_final=last_final,
-        crawler=crawler_for(daily, site=args.site, store=args.crawler_store, rule=args.crawler_rule),
+        **landing_shares_for(daily, site=args.site, store=args.crawler_store, rule=args.crawler_rule),
         exclusions=load_exclusions(args.exclusions, args.site),
     )
     summary = dict(build.summary)

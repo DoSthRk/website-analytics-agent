@@ -63,6 +63,7 @@ def _records(weeks=10):
     build = build_period_facts(
         site="genemedi-net", mapping=MAPPING, funnel_daily=funnel, overview_daily=overview,
         last_final=days[-1] - timedelta(days=1), grains=(WEEK, MONTH), crawler={day: {"A": 0.1} for day in days},
+        google={day: {"A": 0.05} for day in days},
     )
     return build.records
 
@@ -227,7 +228,8 @@ def test_refresh_period_tables_from_store_is_idempotent(tmp_path):
             "data_date": d.isoformat(), "mapping_version": "4",
             "fingerprints": [["Direct", "SG", "SG", "1280x1200", "Chrome", "Windows", 40, 0]],
             "product": [["A", "Direct", "SG", "SG", "1280x1200", "Chrome", "Windows", 5, 0],
-                        ["A", "Organic Search", "DE", "Berlin", "1920x1080", "Chrome", "Windows", 15, 9]]}), encoding="utf-8")
+                        ["A", "Organic Search", "DE", "Berlin", "1920x1080", "Chrome", "Windows", 15, 9]],
+            "google": [["A", "Organic Search", "DE", "Berlin", "1920x1080", "Chrome", "Windows", 10, 6]]}), encoding="utf-8")
     client = FakeFeishu()
     kwargs = dict(site="genemedi-net", mapping=MAPPING, store=store, exclusions=exclusions, target=target,
                   client_factory=lambda _: client, crawler_store=crawler_store,
@@ -241,6 +243,7 @@ def test_refresh_period_tables_from_store_is_idempotent(tmp_path):
     week = next(row for row in seen["rows"]["product_period"]
                 if row["scope_id"] == "A" and row["grain"] == "周" and row["period"] == "2025-W30")
     assert week["landing_sessions"] == 140 and week["clean_landing_sessions"] == 105
+    assert week["google_organic_sessions"] == 70 and week["google_share"] == pytest.approx(70 / 105)
     second = refresh_period_tables(apply=False, after_write=lambda rows: 1 / 0, **kwargs)
     assert all(counts["create"] == counts["update"] == 0 for counts in second["plan"].values())
     assert "alert" not in second  # a dry run never alerts

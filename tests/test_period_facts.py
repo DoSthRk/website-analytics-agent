@@ -67,7 +67,7 @@ def _days(weeks, start=FIRST):
 
 
 def _build(days, *, funnel_override=None, overview_override=None, exclusions=(), last_final=None, grains=(WEEK,),
-           crawler=None):
+           crawler=None, google=None):
     funnel_override = funnel_override or (lambda day, line: {})
     overview_override = overview_override or (lambda day: {})
     funnel = [_funnel(day, line, **funnel_override(day, line)) for day in days for line in ("A", "B", "C")]
@@ -79,6 +79,7 @@ def _build(days, *, funnel_override=None, overview_override=None, exclusions=(),
         overview_daily=overview,
         last_final=last_final or days[-1],
         crawler={day: (crawler(day) if crawler else {}) for day in days},
+        google={day: (google(day) if google else {}) for day in days},
         exclusions=exclusions,
         grains=grains,
     )
@@ -267,6 +268,7 @@ def test_mixed_mapping_versions_are_rejected():
             overview_daily=[_overview(day) for day in days],
             last_final=days[-1],
             crawler={day: {} for day in days},
+            google={day: {} for day in days},
         )
 
 
@@ -349,18 +351,25 @@ def test_crawler_sessions_are_removed_and_the_session_ratios_use_the_clean_count
     last = set(days[-7:])
     # In the last week the fingerprint report says 75% of A's and all of B's
     # product landing sessions are crawlers; the share applies to item 5.
-    build = _build(days, crawler=lambda day: {"A": 0.75, "B": 1.0} if day in last else {})
+    # 10% of A's sessions in the report are Google organic visitors.
+    build = _build(days, crawler=lambda day: {"A": 0.75, "B": 1.0} if day in last else {},
+                   google=lambda day: {"A": 0.1} if day in last else {})
     a = _row(build, "2025-W37", "A", "前8周均值")
     assert a["landing_sessions"] == 140 and a["clean_landing_sessions"] == 35
     assert a["baseline_clean_landing_sessions"] == 140
-    assert a["arrival_ratio"] == pytest.approx(35 / 70)
+    assert a["google_organic_sessions"] == pytest.approx(14)
+    assert a["google_share"] == pytest.approx(14 / 35)
+    assert a["google_arrival_rate"] == pytest.approx(14 / 70)
+    assert a["baseline_google_share"] == 0
     assert a["engaged_rate"] == pytest.approx(70 / 35)
     assert a["is_anomaly"] is False  # the cleaned count and its ratios do not alert yet
     assert _row(build, "2025-W37", "B", "前8周均值")["clean_landing_sessions"] == 0
 
     change = sorted((row for row in build.records["product_change"]
                      if row["scope_id"] == "A" and row["comparison_mode"] == "前8周均值"), key=lambda r: r["item_order"])
-    assert [row["item"] for row in change][4] == "5. 产品落地会话（剔除疑似爬虫）"
+    assert [row["item"] for row in change][3:5] == ["4. Google 渠道占比（%）", "5. 产品落地会话（剔除疑似爬虫）"]
+    assert change[3]["current"] == pytest.approx(40)
+    assert not any("Google 自然进站" in row["item"] or "到站" in row["item"] for row in change)
     assert change[-1]["item"] == "参考 · 产品落地会话（全部渠道）" and change[-1]["item_order"] == 10
 
 
@@ -370,12 +379,20 @@ def test_every_day_needs_a_crawler_estimate():
     with pytest.raises(ValueError, match="no crawler estimate for 13 days"):
         build_period_facts(site="genemedi-net", mapping=MAPPING, funnel_daily=funnel,
                            overview_daily=[_overview(day) for day in days], last_final=days[-1],
-                           crawler={days[0]: {}})
+                           crawler={days[0]: {}}, google={day: {} for day in days})
     with pytest.raises(ValueError, match="unknown product lines"):
         build_period_facts(site="genemedi-net", mapping=MAPPING, funnel_daily=funnel,
                            overview_daily=[_overview(day) for day in days], last_final=days[-1],
-                           crawler={day: {"Z": 0.5} for day in days})
+                           crawler={day: {"Z": 0.5} for day in days}, google={day: {} for day in days})
+    with pytest.raises(ValueError, match="unknown product lines"):
+        build_period_facts(site="genemedi-net", mapping=MAPPING, funnel_daily=funnel,
+                           overview_daily=[_overview(day) for day in days], last_final=days[-1],
+                           crawler={day: {} for day in days}, google={day: {"Z": 0.5} for day in days})
     with pytest.raises(ValueError, match="out of range"):
         build_period_facts(site="genemedi-net", mapping=MAPPING, funnel_daily=funnel,
                            overview_daily=[_overview(day) for day in days], last_final=days[-1],
-                           crawler={day: {"A": 1.5} for day in days})
+                           crawler={day: {"A": 1.5} for day in days}, google={day: {} for day in days})
+    with pytest.raises(ValueError, match="out of range"):  # Google visitors cannot exceed the non-crawler part
+        build_period_facts(site="genemedi-net", mapping=MAPPING, funnel_daily=funnel,
+                           overview_daily=[_overview(day) for day in days], last_final=days[-1],
+                           crawler={day: {"A": 0.6} for day in days}, google={day: {"A": 0.5} for day in days})

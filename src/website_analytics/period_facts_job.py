@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from website_analytics.crawler_traffic import load_crawler_shares
+from website_analytics.crawler_traffic import load_landing_shares
 from website_analytics.daily_facts_store import last_day, load_days
 from website_analytics.feishu_period_facts import (
     PeriodTarget,
@@ -53,7 +53,7 @@ def refresh_period_tables(
         funnel_daily=records["product_funnel_daily"],
         overview_daily=records["overview_daily"],
         last_final=last_final,
-        crawler=crawler_for(records, site=site, store=crawler_store, rule=crawler_rule, extra=crawler_extra),
+        **landing_shares_for(records, site=site, store=crawler_store, rule=crawler_rule, extra=crawler_extra),
         exclusions=load_exclusions(exclusions, site),
     )
     period_target = load_period_target(target)
@@ -77,14 +77,17 @@ def refresh_period_tables(
     return result
 
 
-def crawler_for(
+def landing_shares_for(
     records: Mapping[str, list[dict[str, Any]]], *, site: str, store: Path, rule: Path,
     extra: Mapping[str, Mapping[str, Any]] | None = None,
-) -> dict[date, dict[str, float]]:
-    """Suspected crawler share per report line for every day in the daily facts."""
+) -> dict[str, dict[date, dict[str, float]]]:
+    """``crawler`` and ``google`` keyword arguments of ``build_period_facts``:
+    suspected crawler and Google organic shares per report line for every day
+    in the daily facts."""
     funnel = records["product_funnel_daily"]
     versions = {str(row["mapping_version"]) for row in funnel}
     if len(versions) != 1:
         raise ValueError(f"daily facts mix product mapping versions: {sorted(versions)}")
     days = {date.fromisoformat(str(row["data_date"])[:10]) for row in records["overview_daily"]}
-    return load_crawler_shares(store, rule, site=site, days=days, mapping_version=versions.pop(), extra=extra)
+    crawler, google = load_landing_shares(store, rule, site=site, days=days, mapping_version=versions.pop(), extra=extra)
+    return {"crawler": crawler, "google": google}

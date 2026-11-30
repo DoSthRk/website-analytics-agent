@@ -73,6 +73,7 @@ class Quantity:
     min_volume: float
     alert: bool = True
     note: str = ""
+    change: bool = True  # also a row in 产品变化定位
 
 
 @dataclass(frozen=True)
@@ -83,6 +84,7 @@ class Ratio:
     denominator: str
     note: str = ""
     alert: bool = True
+    change: bool = True  # also a row in 产品变化定位
 
 
 @dataclass(frozen=True)
@@ -107,6 +109,9 @@ BOT_NOTE = "受爬虫流量影响，仅展示，不触发异常提醒"
 # cleaned series is being watched; small scattered crawlers are still in it.
 CLEAN_SOURCE = "ga4_product_landing_clean_sessions"
 CLEAN_NOTE = "已剔除疑似爬虫（近28天同一访问指纹≥30次会话且有效会话≤5%），是下限估计；观察期内不触发异常提醒"
+# Google organic product landing sessions (crawlers left out): the stored landing
+# count times the Google organic share of the same GA4 fingerprint report.
+GOOGLE_SOURCE = "ga4_product_landing_google_organic_sessions"
 
 
 PRODUCT_METRICS = MetricSet(
@@ -116,13 +121,17 @@ PRODUCT_METRICS = MetricSet(
         Quantity("landing_sessions", "产品落地会话（全部渠道）", "ga4_product_landing_sessions_all_channels", 20, alert=False,
                  note="含爬虫流量，仅作参考，不触发异常提醒"),
         Quantity("clean_landing_sessions", "产品落地会话（剔除疑似爬虫）", CLEAN_SOURCE, 20, alert=False, note=CLEAN_NOTE),
+        Quantity("google_organic_sessions", "Google 自然进站会话", GOOGLE_SOURCE, 20, alert=False, change=False,
+                 note="GA4 自然搜索渠道、来源为 google 的产品页落地会话，已剔除疑似爬虫；观察期内不触发异常提醒"),
         Quantity("engaged_sessions", "产品落地有效会话", "ga4_product_landing_engaged_sessions_all_channels", 20),
         Quantity("accepted_inquiries", "官网表单入库数（非隔离）", "db_accepted_inquiries", 5),
     ),
     ratios=(
         Ratio("click_rate", "搜索点击率", "clicks", "impressions"),
-        Ratio("arrival_ratio", "到站转化率（规模对照）", "clean_landing_sessions", "clicks",
-              "剔除疑似爬虫后的落地会话 ÷ 搜索点击；跨来源规模对照，可能大于100%，不是严格转化率；观察期内不触发异常提醒", alert=False),
+        Ratio("google_share", "Google 渠道占比", "google_organic_sessions", "clean_landing_sessions",
+              "Google 自然进站会话 ÷ 剔除疑似爬虫后的全部落地会话；零散爬虫多的周期会偏低；观察期内不触发异常提醒", alert=False),
+        Ratio("google_arrival_rate", "Google 点击到站率", "google_organic_sessions", "clicks",
+              "Google 自然进站会话 ÷ Search Console 点击；通常在 100%-125%，一次点击可产生多次会话", alert=False, change=False),
         Ratio("engaged_rate", "有效会话率", "engaged_sessions", "clean_landing_sessions",
               "有效会话 ÷ 剔除疑似爬虫后的落地会话；观察期内不触发异常提醒", alert=False),
         Ratio("inquiry_ratio", "询盘转化率（规模对照）", "accepted_inquiries", "engaged_sessions", "跨来源规模对照，不能证明询盘来自这些会话"),
@@ -308,12 +317,14 @@ def build_period_facts(
     overview_daily: Sequence[Mapping[str, Any]],
     last_final: date,
     crawler: Mapping[date, Mapping[str, float]],
+    google: Mapping[date, Mapping[str, float]],
     exclusions: Sequence[Exclusion] = (),
     grains: Sequence[str] = (WEEK, MONTH),
 ) -> PeriodBuild:
-    """``crawler`` holds the suspected crawler share per day and report line
-    (``crawler_traffic.crawler_shares``); every day up to ``last_final`` needs one."""
-    funnel_by_day = _with_clean_sessions(_funnel_by_day(funnel_daily, mapping, last_final), crawler)
+    """``crawler`` and ``google`` hold the suspected crawler share and the Google
+    organic share per day and report line (``crawler_traffic.landing_shares``);
+    every day up to ``last_final`` needs both."""
+    funnel_by_day = _with_clean_sessions(_funnel_by_day(funnel_daily, mapping, last_final), crawler, google)
     overview_by_day = _overview_by_day(overview_daily, last_final)
     if set(funnel_by_day) != set(overview_by_day):
         raise ValueError("funnel and overview daily facts cover different days")
@@ -368,23 +379,26 @@ def _funnel_by_day(rows: Iterable[Mapping[str, Any]], mapping: ProductMapping, l
 
 
 def _with_clean_sessions(
-    by_day: dict[date, dict[str, Mapping[str, Any]]], crawler: Mapping[date, Mapping[str, float]],
+    by_day: dict[date, dict[str, Mapping[str, Any]]],
+    crawler: Mapping[date, Mapping[str, float]],
+    google: Mapping[date, Mapping[str, float]],
 ) -> dict[date, dict[str, Mapping[str, Any]]]:
-    missing = sorted(day for day in by_day if day not in crawler)
+    missing = sorted(day for day in by_day if day not in crawler or day not in google)
     if missing:
         raise ValueError(f"no crawler estimate for {len(missing)} days, first {missing[0]}")
     result: dict[date, dict[str, Mapping[str, Any]]] = {}
     for day, lines in by_day.items():
-        unknown = set(crawler[day]) - set(lines)
+        unknown = (set(crawler[day]) | set(google[day])) - set(lines)
         if unknown:
             raise ValueError(f"crawler estimate for {day} has unknown product lines: {sorted(unknown)}")
         result[day] = {}
         for line, row in lines.items():
             landing = _number(row.get("ga4_product_landing_sessions_all_channels"))
             share = float(crawler[day].get(line, 0.0))
-            if not 0 <= share <= 1:
+            organic = float(google[day].get(line, 0.0))
+            if not 0 <= share <= 1 or not 0 <= organic <= 1 - share + 1e-9:
                 raise ValueError(f"crawler share out of range for {day} {line}")
-            result[day][line] = {**row, CLEAN_SOURCE: landing * (1 - share)}
+            result[day][line] = {**row, CLEAN_SOURCE: landing * (1 - share), GOOGLE_SOURCE: landing * organic}
     return result
 
 
@@ -584,11 +598,11 @@ def _change_rows(site, cells, versions) -> list[dict[str, Any]]:
     # Counts and ratios share one number column here, so ratios are stored in
     # percent points and their item name says so.
     items = [(quantity.key, quantity.label, quantity.note or ("" if quantity.alert else BOT_NOTE), 1)
-             for quantity in PRODUCT_METRICS.quantities]
-    items += [(ratio.key, ratio.label, ratio.note, 100) for ratio in PRODUCT_METRICS.ratios]
+             for quantity in PRODUCT_METRICS.quantities if quantity.change]
+    items += [(ratio.key, ratio.label, ratio.note, 100) for ratio in PRODUCT_METRICS.ratios if ratio.change]
     # Funnel steps 1-9; the all-channel landing count (crawlers included) is
     # kept as a reference after them. Its prefix sorts after the digits.
-    order = {"impressions": 1, "click_rate": 2, "clicks": 3, "arrival_ratio": 4, "clean_landing_sessions": 5,
+    order = {"impressions": 1, "click_rate": 2, "clicks": 3, "google_share": 4, "clean_landing_sessions": 5,
              "engaged_rate": 6, "engaged_sessions": 7, "inquiry_ratio": 8, "accepted_inquiries": 9, "landing_sessions": 10}
     prefix = {key: f"{number}. " for key, number in order.items()} | {"landing_sessions": "参考 · "}
     rows: list[dict[str, Any]] = []

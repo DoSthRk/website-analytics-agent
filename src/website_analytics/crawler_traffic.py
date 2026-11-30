@@ -16,17 +16,24 @@ the two GA4 reports do not always agree on the total (in late 2025 the stored
 daily landing-page report has a third fewer sessions than the fingerprint
 report), and subtracting one report's count from the other's would overshoot.
 
+The same report also gives the Google organic share: product landing sessions
+from the Organic Search channel with session source ``google`` (not Bing,
+Baidu or search.google.com), crawler fingerprints left out, divided by all
+product landing sessions in the report. Both shares come from one report, so
+they add up consistently when applied to the stored landing count.
+
 The GA4 fingerprint report is saved per data date: the site-wide totals per
-fingerprint (the rule looks at the whole site) and the product-page sessions
-already mapped to report lines. Re-running the rule needs no GA4 reads; a URL
-rule change needs the days fetched again, like the daily-facts store.
+fingerprint (the rule looks at the whole site), the product-page sessions
+already mapped to report lines, and the Google organic part of those. Re-running
+the rule needs no GA4 reads; a URL rule change needs the days fetched again,
+like the daily-facts store.
 """
 
 from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -46,7 +53,11 @@ FINGERPRINT_DIMENSIONS = (
     "browser",
     "operatingSystem",
 )
-REPORT_DIMENSIONS = ("date", "landingPagePlusQueryString", *FINGERPRINT_DIMENSIONS)
+REPORT_DIMENSIONS = ("date", "landingPagePlusQueryString", *FINGERPRINT_DIMENSIONS, "sessionSource")
+# Documents without the "google" list predate the Google organic share and must be fetched again.
+REPORT_VERSION = 2
+GOOGLE_CHANNEL = "Organic Search"
+GOOGLE_SOURCE = "google"
 
 Fingerprint = tuple[str, ...]
 
@@ -96,6 +107,7 @@ def fingerprint_days(
     wanted = {day.isoformat() for day in days}
     site: dict[str, dict[Fingerprint, list[float]]] = {day: defaultdict(lambda: [0.0, 0.0]) for day in wanted}
     product: dict[str, dict[tuple[str, ...], list[float]]] = {day: defaultdict(lambda: [0.0, 0.0]) for day in wanted}
+    google: dict[str, dict[tuple[str, ...], list[float]]] = {day: defaultdict(lambda: [0.0, 0.0]) for day in wanted}
     lines: dict[str, str | None] = {}
     for row in rows:
         day = str(row["date"])[:10]
@@ -112,15 +124,20 @@ def fingerprint_days(
         if line is not None:
             product[day][(line, *key)][0] += sessions
             product[day][(line, *key)][1] += engaged
+            if key[0] == GOOGLE_CHANNEL and str(row["sessionSource"]).strip().lower() == GOOGLE_SOURCE:
+                google[day][(line, *key)][0] += sessions
+                google[day][(line, *key)][1] += engaged
     meta = dict(ga4_metadata or {})
     return {
         day: {
             "data_date": day,
+            "report_version": REPORT_VERSION,
             "mapping_version": mapping.version,
             "page_classification_version": page_dimension.version,
             "ga4": meta,
             "fingerprints": [[*key, *_whole(values)] for key, values in sorted(site[day].items())],
             "product": [[*key, *_whole(values)] for key, values in sorted(product[day].items())],
+            "google": [[*key, *_whole(values)] for key, values in sorted(google[day].items())],
         }
         for day in sorted(wanted)
     }
@@ -161,24 +178,7 @@ def load_fingerprint_days(store: Path) -> dict[str, dict[str, Any]]:
 # ---------------------------------------------------------------- rule
 
 
-def crawler_shares(
-    documents: Mapping[str, Mapping[str, Any]],
-    days: Iterable[date],
-    rule: CrawlerRule,
-    *,
-    mapping_version: str,
-) -> dict[date, dict[str, float]]:
-    """Suspected crawler share of product landing sessions per report line and day.
-
-    Lines without product sessions in the fingerprint report are left out (share 0).
-
-    Every requested day must have a stored document made with the same product
-    mapping; earlier days of a window that are not stored are simply absent
-    (only the first weeks of history have a shorter window).
-    """
-    targets = sorted(set(days))
-    if not targets:
-        return {}
+def _check_days(documents: Mapping[str, Mapping[str, Any]], targets: Sequence[date], mapping_version: str) -> None:
     missing = [day.isoformat() for day in targets if day.isoformat() not in documents]
     if missing:
         raise ValueError(f"crawler fingerprints are missing {len(missing)} days, first {missing[0]}")
@@ -186,6 +186,11 @@ def crawler_shares(
     if versions != {mapping_version}:
         raise ValueError(f"crawler fingerprints use product mapping {sorted(versions)}, daily facts use {mapping_version}")
 
+
+def _flagged_days(
+    documents: Mapping[str, Mapping[str, Any]], targets: Sequence[date], rule: CrawlerRule,
+) -> Iterator[tuple[date, set[Fingerprint]]]:
+    """Fingerprints flagged on each target day, from the trailing window of stored days."""
     site_by_day = {
         day: {tuple(entry[:-2]): (float(entry[-2]), float(entry[-1])) for entry in document["fingerprints"]}
         for day, document in documents.items()
@@ -198,41 +203,105 @@ def crawler_shares(
             totals[0] += sign * sessions
             totals[1] += sign * engaged
 
-    result: dict[date, dict[str, float]] = {}
     first = targets[0] - timedelta(days=rule.window_days - 1)
-    day = first
     wanted = set(targets)
+    day = first
     while day <= targets[-1]:
         add(day, +1)
         if day - timedelta(days=rule.window_days) >= first:
             add(day - timedelta(days=rule.window_days), -1)
         if day in wanted:
-            flagged = {key for key, (sessions, engaged) in window.items() if rule.flags(sessions, engaged)}
-            totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
-            for entry in documents[day.isoformat()]["product"]:
-                line = totals[str(entry[0])]
-                line[0] += float(entry[-2])
-                if tuple(entry[1:-2]) in flagged:
-                    line[1] += float(entry[-2])
-            result[day] = {line: bot / total for line, (total, bot) in totals.items() if total > 0}
+            yield day, {key for key, (sessions, engaged) in window.items() if rule.flags(sessions, engaged)}
         day += timedelta(days=1)
+
+
+def landing_shares(
+    documents: Mapping[str, Mapping[str, Any]],
+    days: Iterable[date],
+    rule: CrawlerRule,
+    *,
+    mapping_version: str,
+) -> tuple[dict[date, dict[str, float]], dict[date, dict[str, float]]]:
+    """Suspected crawler share and Google organic share (crawlers left out) of
+    product landing sessions, per report line and day.
+
+    Lines without product sessions in the fingerprint report are left out (share 0).
+    Every requested day must have a stored document of the current report
+    version made with the same product mapping; earlier days of a window that
+    are not stored are simply absent (only the first weeks of history have a
+    shorter window).
+    """
+    targets = sorted(set(days))
+    if not targets:
+        return {}, {}
+    _check_days(documents, targets, mapping_version)
+    old = [day.isoformat() for day in targets if "google" not in documents[day.isoformat()]]
+    if old:
+        raise ValueError(f"crawler fingerprints lack Google organic rows for {len(old)} days, first {old[0]}; fetch them again")
+    crawler: dict[date, dict[str, float]] = {}
+    google: dict[date, dict[str, float]] = {}
+    for day, flagged in _flagged_days(documents, targets, rule):
+        document = documents[day.isoformat()]
+        totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+        for entry in document["product"]:
+            line = totals[str(entry[0])]
+            line[0] += float(entry[-2])
+            if tuple(entry[1:-2]) in flagged:
+                line[1] += float(entry[-2])
+        organic: dict[str, float] = defaultdict(float)
+        for entry in document["google"]:
+            if tuple(entry[1:-2]) not in flagged:
+                organic[str(entry[0])] += float(entry[-2])
+        if set(organic) - set(totals):
+            raise ValueError(f"Google organic rows for {day} name lines without product sessions")
+        crawler[day] = {line: bot / total for line, (total, bot) in totals.items() if total > 0}
+        google[day] = {line: organic[line] / total for line, (total, _) in totals.items() if total > 0}
+    return crawler, google
+
+
+def crawler_shares(
+    documents: Mapping[str, Mapping[str, Any]],
+    days: Iterable[date],
+    rule: CrawlerRule,
+    *,
+    mapping_version: str,
+) -> dict[date, dict[str, float]]:
+    """Suspected crawler share of product landing sessions per report line and day.
+
+    Works on documents of every report version (the Google list is not needed).
+    """
+    targets = sorted(set(days))
+    if not targets:
+        return {}
+    _check_days(documents, targets, mapping_version)
+    result: dict[date, dict[str, float]] = {}
+    for day, flagged in _flagged_days(documents, targets, rule):
+        totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+        for entry in documents[day.isoformat()]["product"]:
+            line = totals[str(entry[0])]
+            line[0] += float(entry[-2])
+            if tuple(entry[1:-2]) in flagged:
+                line[1] += float(entry[-2])
+        result[day] = {line: bot / total for line, (total, bot) in totals.items() if total > 0}
     return result
 
 
-def load_crawler_shares(
+def load_landing_shares(
     store: Path, rule_path: Path, *, site: str, days: Iterable[date], mapping_version: str,
     extra: Mapping[str, Mapping[str, Any]] | None = None,
-) -> dict[date, dict[str, float]]:
+) -> tuple[dict[date, dict[str, float]], dict[date, dict[str, float]]]:
     """Stored fingerprint days (plus freshly fetched ``extra`` ones) run through the site rule."""
     documents = load_fingerprint_days(store) | dict(extra or {})
-    return crawler_shares(documents, days, load_crawler_rule(rule_path, site), mapping_version=mapping_version)
+    return landing_shares(documents, days, load_crawler_rule(rule_path, site), mapping_version=mapping_version)
 
 
 def monthly_summary(
     documents: Mapping[str, Mapping[str, Any]], shares: Mapping[date, Mapping[str, float]],
+    google: Mapping[date, Mapping[str, float]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fingerprint-report product landing sessions and suspected crawler share by month."""
-    months: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0])
+    """Fingerprint-report product landing sessions, suspected crawler share and,
+    with ``google``, Google organic sessions and their share of the rest, by month."""
+    months: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
     for day, per_line in shares.items():
         totals: dict[str, float] = defaultdict(float)
         for entry in documents[day.isoformat()]["product"]:
@@ -241,8 +310,14 @@ def monthly_summary(
         month[0] += sum(totals.values())
         month[1] += sum(share * totals[line] for line, share in per_line.items())
         month[2] += 1
-    return [
-        {"month": month, "days": int(days), "product_sessions": round(total), "suspected_crawler": round(bot),
-         "share": round(bot / total, 3) if total else None}
-        for month, (total, bot, days) in sorted(months.items())
-    ]
+        if google is not None:
+            month[3] += sum(share * totals[line] for line, share in google.get(day, {}).items())
+    result = []
+    for month, (total, bot, days, organic) in sorted(months.items()):
+        row: dict[str, Any] = {"month": month, "days": int(days), "product_sessions": round(total),
+                               "suspected_crawler": round(bot), "share": round(bot / total, 3) if total else None}
+        if google is not None:
+            row["google_organic"] = round(organic)
+            row["google_share_of_clean"] = round(organic / (total - bot), 3) if total > bot else None
+        result.append(row)
+    return result
