@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Callable, Protocol
 
 from google.analytics.data_v1beta.types import (
@@ -71,9 +71,24 @@ class GA4Adapter:
         """Return GA4 metrics grouped by landing page and query string."""
         return self._run(site, date_range, _PAGE_DIMENSIONS)
 
-    def report(self, site: SiteConfig, date_range: DateRange, dimensions: Sequence[str]) -> list[AnalyticsRow]:
-        """Rows grouped by any GA4 dimensions, e.g. the crawler fingerprint report."""
-        return self._run(site, date_range, tuple(dimensions))
+    def report(
+        self, site: SiteConfig, date_range: DateRange, dimensions: Sequence[str],
+        *, equals: Mapping[str, str] | None = None,
+    ) -> list[AnalyticsRow]:
+        """Rows grouped by any GA4 dimensions, e.g. the crawler fingerprint report.
+
+        ``equals`` adds case-insensitive exact-match conditions to the hostname
+        filter. GA4 counts filter fields toward its 9-dimension limit.
+        """
+        if not equals:
+            return self._run(site, date_range, tuple(dimensions))
+        filters = [_hostname_filter(site.domains)] + [
+            FilterExpression(filter=Filter(field_name=field, string_filter=Filter.StringFilter(
+                match_type=Filter.StringFilter.MatchType.EXACT, value=value, case_sensitive=False)))
+            for field, value in equals.items()
+        ]
+        return self._run(site, date_range, tuple(dimensions),
+                         FilterExpression(and_group=FilterExpressionList(expressions=filters)))
 
     def aggregate(self, site: SiteConfig, date_range: DateRange) -> list[AnalyticsRow]:
         """Return one interval-level GA4 row without a grouping dimension.

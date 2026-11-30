@@ -73,21 +73,28 @@ def test_report_rows_become_daily_documents_without_paths(monkeypatch, tmp_path)
         page_class="product_page" if path.startswith("/product") else "information_page", template=""))
     mapping = SimpleNamespace(version="4")
 
-    def row(day, path, key, sessions, engaged, source="(direct)"):
+    def row(day, path, key, sessions, engaged):
         return {"date": day, "landingPagePlusQueryString": path, "sessions": sessions, "engagedSessions": engaged,
-                "sessionSource": source, **dict(zip(crawler_traffic.FINGERPRINT_DIMENSIONS, key))}
+                **dict(zip(crawler_traffic.FINGERPRINT_DIMENSIONS, key))}
 
-    # HUMAN arrives from Google twice and from Bing once; the two Google rows merge.
+    def google_row(day, path, key, sessions, engaged):
+        # The Google report has no channel dimension; its filter implies Organic Search.
+        return {"date": day, "landingPagePlusQueryString": path, "sessions": sessions, "engagedSessions": engaged,
+                **dict(zip(crawler_traffic.GOOGLE_DIMENSIONS[2:], key[1:]))}
+
     rows = [row("2026-11-01", "/product/x?utm=1", BOT, 5, 0), row("2026-11-01", "/Product/X/", BOT, 3, 0),
-            row("2026-11-01", "/news/y", BOT, 7, 0), row("2026-11-01", "/product/z", HUMAN, 2, 2, "google"),
-            row("2026-11-01", "/product/z?x=1", HUMAN, 1, 1, "Google"), row("2026-11-01", "/product/z", HUMAN, 1, 0, "bing"),
-            row("2026-11-01", "/news/y", HUMAN, 6, 4, "google")]
-    docs = fingerprint_days(rows, days=[DAY0, DAY0 + timedelta(days=1)], mapping=mapping, page_dimension=dimension,
-                            ga4_metadata={"sampled": False})
+            row("2026-11-01", "/news/y", BOT, 7, 0), row("2026-11-01", "/product/z", HUMAN, 4, 3),
+            row("2026-11-01", "/news/y", HUMAN, 6, 4)]
+    # Two Google rows for the same product page merge; the news page is not a product.
+    google_rows = [google_row("2026-11-01", "/product/z", HUMAN, 2, 2), google_row("2026-11-01", "/product/z?x=1", HUMAN, 1, 1),
+                   google_row("2026-11-01", "/news/y", HUMAN, 6, 4)]
+    docs = fingerprint_days(rows, google_rows=google_rows, days=[DAY0, DAY0 + timedelta(days=1)], mapping=mapping,
+                            page_dimension=dimension, ga4_metadata={"sampled": False})
     first = docs["2026-11-01"]
     assert sorted(map(tuple, first["fingerprints"])) == sorted([(*BOT, 15, 0), (*HUMAN, 10, 7)])
     assert sorted(map(tuple, first["product"])) == sorted([("A", *BOT, 8, 0), ("A", *HUMAN, 4, 3)])
-    assert first["google"] == [["A", *HUMAN, 3, 3]] and first["report_version"] == 2
+    assert first["google"] == [["A", "Organic Search", *HUMAN[1:], 3, 3]] and first["report_version"] == 2
+    assert len(crawler_traffic.REPORT_DIMENSIONS) + 1 <= 9 and len(crawler_traffic.GOOGLE_DIMENSIONS) + 2 <= 9
     assert docs["2026-11-02"]["fingerprints"] == [] and first["page_classification_version"] == "pc4"
     assert "/product" not in str(docs)
 
@@ -96,8 +103,11 @@ def test_report_rows_become_daily_documents_without_paths(monkeypatch, tmp_path)
     assert set(loaded) == {"2026-11-01", "2026-11-02"} and loaded["2026-11-01"]["fetched_at"] == "2026-11-26T12:00:00"
 
     with pytest.raises(ValueError, match="outside the requested days"):
-        fingerprint_days([row("2026-10-31", "/product/x", BOT, 1, 0)], days=[DAY0], mapping=mapping,
+        fingerprint_days([row("2026-10-31", "/product/x", BOT, 1, 0)], google_rows=[], days=[DAY0], mapping=mapping,
                          page_dimension=dimension)
+    with pytest.raises(ValueError, match="Google organic row outside"):
+        fingerprint_days([], google_rows=[google_row("2026-10-31", "/product/x", HUMAN, 1, 0)], days=[DAY0],
+                         mapping=mapping, page_dimension=dimension)
 
 
 def test_monthly_summary_reports_share():

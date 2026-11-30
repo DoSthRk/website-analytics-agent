@@ -98,3 +98,25 @@ def test_alert_config_and_state_go_together(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", [*sys.argv, "--alert-config", "c.json"])
     with pytest.raises(SystemExit):
         module.main()
+
+
+def test_fetch_fingerprints_reads_the_google_report_separately(monkeypatch):
+    module = _module()
+    calls = []
+
+    class Adapter:
+        last_response_metadata = {"sampled": False}
+
+        def report(self, site, window, dimensions, equals=None):
+            calls.append((tuple(dimensions), equals))
+            return []
+
+    seen = {}
+    monkeypatch.setattr(module, "fingerprint_days", lambda rows, **kwargs: seen.update(kwargs) or {})
+    module.fetch_fingerprints(Adapter(), "site", [date(2026, 11, 1), date(2026, 11, 2)], "mapping", "dimension")
+    assert calls == [(module.REPORT_DIMENSIONS, None), (module.GOOGLE_DIMENSIONS, module.GOOGLE_FILTER)]
+    assert seen["google_rows"] == [] and "sessionDefaultChannelGroup" not in module.GOOGLE_DIMENSIONS
+
+    Adapter.last_response_metadata = {"sampled": True}
+    with pytest.raises(SystemExit, match="sampled"):
+        module.fetch_fingerprints(Adapter(), "site", [date(2026, 11, 1)], "mapping", "dimension")

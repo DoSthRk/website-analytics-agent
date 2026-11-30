@@ -351,3 +351,19 @@ def _site() -> SiteConfig:
 
 def _date_range() -> DateRange:
     return DateRange(start=date(2026, 8, 3), end=date(2026, 8, 3))
+
+
+def test_report_equals_adds_exact_conditions_to_the_hostname_filter() -> None:
+    client = FakeGA4Client(FakeResponse(rows=()))
+    adapter = GA4Adapter(client)
+
+    adapter.report(_site(), _date_range(), ("date",))
+    adapter.report(_site(), _date_range(), ("date",), equals={"sessionSourceMedium": "google / organic"})
+
+    plain, filtered = client.requests[0], client.requests[1]
+    assert plain.dimension_filter.or_group.expressions[0].filter.field_name == "hostName"
+    hostname, condition = filtered.dimension_filter.and_group.expressions
+    assert hostname.or_group.expressions[0].filter.field_name == "hostName"
+    assert condition.filter.field_name == "sessionSourceMedium"
+    assert condition.filter.string_filter.value == "google / organic"
+    assert condition.filter.string_filter.case_sensitive is False

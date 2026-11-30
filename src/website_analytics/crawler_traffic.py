@@ -53,11 +53,15 @@ FINGERPRINT_DIMENSIONS = (
     "browser",
     "operatingSystem",
 )
-REPORT_DIMENSIONS = ("date", "landingPagePlusQueryString", *FINGERPRINT_DIMENSIONS, "sessionSource")
+REPORT_DIMENSIONS = ("date", "landingPagePlusQueryString", *FINGERPRINT_DIMENSIONS)
 # Documents without the "google" list predate the Google organic share and must be fetched again.
 REPORT_VERSION = 2
 GOOGLE_CHANNEL = "Organic Search"
-GOOGLE_SOURCE = "google"
+# GA4 allows 9 dimensions including filter fields and the hostname filter, so
+# Google organic comes from a second report: the channel dimension is replaced
+# by a google / organic filter and put back as GOOGLE_CHANNEL in each row.
+GOOGLE_DIMENSIONS = ("date", "landingPagePlusQueryString", *FINGERPRINT_DIMENSIONS[1:])
+GOOGLE_FILTER = {"sessionSourceMedium": "google / organic"}
 
 Fingerprint = tuple[str, ...]
 
@@ -94,6 +98,7 @@ def load_crawler_rule(path: Path, site: str) -> CrawlerRule:
 def fingerprint_days(
     rows: Iterable[Mapping[str, Any]],
     *,
+    google_rows: Iterable[Mapping[str, Any]],
     days: Sequence[date],
     mapping: ProductMapping,
     page_dimension: PageDimension,
@@ -101,6 +106,7 @@ def fingerprint_days(
 ) -> dict[str, dict[str, Any]]:
     """Turn GA4 fingerprint report rows into one document per requested day.
 
+    ``google_rows`` come from the GOOGLE_DIMENSIONS report with GOOGLE_FILTER.
     Only the canonical path is used to find the product line; query strings and
     paths are not stored.
     """
@@ -124,9 +130,18 @@ def fingerprint_days(
         if line is not None:
             product[day][(line, *key)][0] += sessions
             product[day][(line, *key)][1] += engaged
-            if key[0] == GOOGLE_CHANNEL and str(row["sessionSource"]).strip().lower() == GOOGLE_SOURCE:
-                google[day][(line, *key)][0] += sessions
-                google[day][(line, *key)][1] += engaged
+    for row in google_rows:
+        day = str(row["date"])[:10]
+        if day not in wanted:
+            raise ValueError(f"Google organic row outside the requested days: {day}")
+        raw = str(row["landingPagePlusQueryString"])
+        if raw not in lines:
+            lines[raw] = _report_line(raw, mapping, page_dimension)
+        line = lines[raw]
+        if line is not None:
+            key = (GOOGLE_CHANNEL, *(str(row[name]) for name in FINGERPRINT_DIMENSIONS[1:]))
+            google[day][(line, *key)][0] += float(row["sessions"])
+            google[day][(line, *key)][1] += float(row["engagedSessions"])
     meta = dict(ga4_metadata or {})
     return {
         day: {

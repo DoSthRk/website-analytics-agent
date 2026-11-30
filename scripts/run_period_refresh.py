@@ -30,7 +30,9 @@ sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from website_analytics.adapters.page_dimension import create_page_dimension_adapter  # noqa: E402
 from website_analytics.config import load_sites, require_site  # noqa: E402
-from website_analytics.crawler_traffic import REPORT_DIMENSIONS, fingerprint_days, save_fingerprint_days  # noqa: E402
+from website_analytics.crawler_traffic import (  # noqa: E402
+    GOOGLE_DIMENSIONS, GOOGLE_FILTER, REPORT_DIMENSIONS, fingerprint_days, save_fingerprint_days,
+)
 from website_analytics.daily_facts_store import save_days  # noqa: E402
 from website_analytics.feishu_records import LarkCLIRecordClient  # noqa: E402
 from website_analytics.feishu_v3 import load_json_object  # noqa: E402
@@ -102,11 +104,15 @@ def ga4_adapter():
 
 
 def fetch_fingerprints(adapter, site, days, mapping, dimension) -> dict:
-    rows = adapter.report(site, DateRange(days[0], days[-1]), REPORT_DIMENSIONS)
+    window = DateRange(days[0], days[-1])
+    rows = adapter.report(site, window, REPORT_DIMENSIONS)
     metadata = dict(getattr(adapter, "last_response_metadata", {}) or {})
-    if metadata.get("sampled"):
+    google_rows = adapter.report(site, window, GOOGLE_DIMENSIONS, equals=GOOGLE_FILTER)
+    google_metadata = dict(getattr(adapter, "last_response_metadata", {}) or {})
+    if metadata.get("sampled") or google_metadata.get("sampled"):
         raise SystemExit("GA4 sampled the crawler fingerprint report; not using it")
-    return fingerprint_days(rows, days=days, mapping=mapping, page_dimension=dimension, ga4_metadata=metadata)
+    return fingerprint_days(rows, google_rows=google_rows, days=days, mapping=mapping, page_dimension=dimension,
+                            ga4_metadata=metadata)
 
 
 def main() -> int:
