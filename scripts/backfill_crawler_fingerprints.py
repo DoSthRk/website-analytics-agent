@@ -86,7 +86,7 @@ def main() -> int:
         print(json.dumps({"fetched": f"{chunk[0]}..{chunk[-1]}", "days": len(documents)}), file=sys.stderr, flush=True)
     documents = load_fingerprint_days(args.crawler_store) | fetched
     days = [date.fromisoformat(day) for day in sorted(fetched)]
-    crawler, google = landing_shares(documents, days, rule, mapping_version=mapping.version)
+    crawler, google, _ = landing_shares(documents, days, rule, mapping_version=mapping.version)
     summary = {
         "mode": "apply" if args.apply else "dry_run",
         "rule": rule.version,

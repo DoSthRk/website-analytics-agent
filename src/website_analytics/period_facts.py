@@ -112,6 +112,10 @@ CLEAN_NOTE = "已剔除疑似爬虫（近28天同一访问指纹≥30次会话�
 # Google organic product landing sessions (crawlers left out): the stored landing
 # count times the Google organic share of the same GA4 fingerprint report.
 GOOGLE_SOURCE = "ga4_product_landing_google_organic_sessions"
+# Engaged product landing sessions minus the suspected crawler share of engaged
+# sessions in the fingerprint report: some crawlers are counted as engaged, and
+# leaving them in made the engaged rate overshoot (94% in 2026-W42).
+CLEAN_ENGAGED_SOURCE = "ga4_product_landing_clean_engaged_sessions"
 
 
 PRODUCT_METRICS = MetricSet(
@@ -123,7 +127,8 @@ PRODUCT_METRICS = MetricSet(
         Quantity("clean_landing_sessions", "产品落地会话（剔除疑似爬虫）", CLEAN_SOURCE, 20, alert=False, note=CLEAN_NOTE),
         Quantity("google_organic_sessions", "Google 自然进站会话", GOOGLE_SOURCE, 20, alert=False, change=False,
                  note="GA4 自然搜索渠道、来源为 google 的产品页落地会话，已剔除疑似爬虫；观察期内不触发异常提醒"),
-        Quantity("engaged_sessions", "产品落地有效会话", "ga4_product_landing_engaged_sessions_all_channels", 20),
+        Quantity("engaged_sessions", "产品落地有效会话", CLEAN_ENGAGED_SOURCE, 20,
+                 note="已剔除疑似爬虫产生的有效会话（规则同第 5 项）"),
         Quantity("accepted_inquiries", "官网表单入库数（非隔离）", "db_accepted_inquiries", 5),
     ),
     ratios=(
@@ -133,7 +138,7 @@ PRODUCT_METRICS = MetricSet(
         Ratio("google_arrival_rate", "Google 点击到站率", "google_organic_sessions", "clicks",
               "Google 自然进站会话 ÷ Search Console 点击；通常在 90%-125%：一次点击可产生多次会话，爬虫多的月份会连带剔除少量真实访问", alert=False, change=False),
         Ratio("engaged_rate", "有效会话率", "engaged_sessions", "clean_landing_sessions",
-              "有效会话 ÷ 剔除疑似爬虫后的落地会话；观察期内不触发异常提醒", alert=False),
+              "有效会话 ÷ 落地会话，两者都已剔除疑似爬虫；观察期内不触发异常提醒", alert=False),
         Ratio("inquiry_ratio", "询盘转化率（规模对照）", "accepted_inquiries", "engaged_sessions", "跨来源规模对照，不能证明询盘来自这些会话"),
     ),
     hidden_sums=(("position_weight", "gsc_position_impression_sum"),),
@@ -318,13 +323,15 @@ def build_period_facts(
     last_final: date,
     crawler: Mapping[date, Mapping[str, float]],
     google: Mapping[date, Mapping[str, float]],
+    crawler_engaged: Mapping[date, Mapping[str, float]],
     exclusions: Sequence[Exclusion] = (),
     grains: Sequence[str] = (WEEK, MONTH),
 ) -> PeriodBuild:
-    """``crawler`` and ``google`` hold the suspected crawler share and the Google
-    organic share per day and report line (``crawler_traffic.landing_shares``);
-    every day up to ``last_final`` needs both."""
-    funnel_by_day = _with_clean_sessions(_funnel_by_day(funnel_daily, mapping, last_final), crawler, google)
+    """``crawler``, ``google`` and ``crawler_engaged`` hold the suspected crawler
+    share of landing sessions, the Google organic share and the suspected
+    crawler share of engaged sessions per day and report line
+    (``crawler_traffic.landing_shares``); every day up to ``last_final`` needs all three."""
+    funnel_by_day = _with_clean_sessions(_funnel_by_day(funnel_daily, mapping, last_final), crawler, google, crawler_engaged)
     overview_by_day = _overview_by_day(overview_daily, last_final)
     if set(funnel_by_day) != set(overview_by_day):
         raise ValueError("funnel and overview daily facts cover different days")
@@ -382,13 +389,14 @@ def _with_clean_sessions(
     by_day: dict[date, dict[str, Mapping[str, Any]]],
     crawler: Mapping[date, Mapping[str, float]],
     google: Mapping[date, Mapping[str, float]],
+    crawler_engaged: Mapping[date, Mapping[str, float]],
 ) -> dict[date, dict[str, Mapping[str, Any]]]:
-    missing = sorted(day for day in by_day if day not in crawler or day not in google)
+    missing = sorted(day for day in by_day if day not in crawler or day not in google or day not in crawler_engaged)
     if missing:
         raise ValueError(f"no crawler estimate for {len(missing)} days, first {missing[0]}")
     result: dict[date, dict[str, Mapping[str, Any]]] = {}
     for day, lines in by_day.items():
-        unknown = (set(crawler[day]) | set(google[day])) - set(lines)
+        unknown = (set(crawler[day]) | set(google[day]) | set(crawler_engaged[day])) - set(lines)
         if unknown:
             raise ValueError(f"crawler estimate for {day} has unknown product lines: {sorted(unknown)}")
         result[day] = {}
@@ -396,9 +404,12 @@ def _with_clean_sessions(
             landing = _number(row.get("ga4_product_landing_sessions_all_channels"))
             share = float(crawler[day].get(line, 0.0))
             organic = float(google[day].get(line, 0.0))
-            if not 0 <= share <= 1 or not 0 <= organic <= 1 - share + 1e-9:
+            engaged_share = float(crawler_engaged[day].get(line, 0.0))
+            if not 0 <= share <= 1 or not 0 <= organic <= 1 - share + 1e-9 or not 0 <= engaged_share <= 1:
                 raise ValueError(f"crawler share out of range for {day} {line}")
-            result[day][line] = {**row, CLEAN_SOURCE: landing * (1 - share), GOOGLE_SOURCE: landing * organic}
+            engaged = _number(row.get("ga4_product_landing_engaged_sessions_all_channels"))
+            result[day][line] = {**row, CLEAN_SOURCE: landing * (1 - share), GOOGLE_SOURCE: landing * organic,
+                                 CLEAN_ENGAGED_SOURCE: engaged * (1 - engaged_share)}
     return result
 
 

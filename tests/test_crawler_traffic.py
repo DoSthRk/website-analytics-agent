@@ -23,12 +23,13 @@ DAY0 = date(2026, 11, 1)
 
 
 def _doc(day, site, product, version="4", google=None):
-    """site: {fingerprint: (sessions, engaged)}; product and google: {(line, fingerprint): sessions}."""
+    """site: {fingerprint: (sessions, engaged)}; product: {(line, fingerprint): sessions or (sessions, engaged)};
+    google: {(line, fingerprint): sessions}."""
     return {
         "data_date": day.isoformat(),
         "mapping_version": version,
         "fingerprints": [[*key, s, e] for key, (s, e) in site.items()],
-        "product": [[line, *key, s, 0] for (line, key), s in product.items()],
+        "product": [[line, *key, *(s if isinstance(s, tuple) else (s, 0))] for (line, key), s in product.items()],
         "google": [[line, *key, s, 0] for (line, key), s in (google or {}).items()],
     }
 
@@ -142,7 +143,7 @@ def test_repository_rule_loads_and_rejects_other_sites(tmp_path):
 
 def test_signature_flags_a_fingerprint_whatever_its_volume_and_engagement():
     # A few well-engaged sessions: the rate test would never flag them.
-    doc = _doc(DAY0, {SQUARE: (8, 3), HUMAN: (40, 25)}, {("A", SQUARE): 5, ("A", HUMAN): 15},
+    doc = _doc(DAY0, {SQUARE: (8, 3), HUMAN: (40, 25)}, {("A", SQUARE): (5, 2), ("A", HUMAN): (15, 6)},
                google={("A", ("Organic Search", *SQUARE[1:])): 2, ("A", HUMAN): 6})
     docs = {DAY0.isoformat(): doc}
     assert crawler_shares(docs, [DAY0], RULE, mapping_version="4") == {DAY0: {"A": 0.0}}
@@ -150,8 +151,9 @@ def test_signature_flags_a_fingerprint_whatever_its_volume_and_engagement():
                        signatures=(((3, "1366x1366"), (4, "Chrome"), (5, "Macintosh")),))
     assert crawler_shares(docs, [DAY0], rule, mapping_version="4") == {DAY0: {"A": 0.25}}
     # The Google row is matched on its own fingerprint, even without a site-wide row for it.
-    _, google = landing_shares(docs, [DAY0], rule, mapping_version="4")
+    _, google, engaged = landing_shares(docs, [DAY0], rule, mapping_version="4")
     assert google == {DAY0: {"A": pytest.approx(6 / 20)}}
+    assert engaged == {DAY0: {"A": pytest.approx(2 / 8)}}  # the crawler's engaged sessions come out of item 7
 
 
 def test_google_share_leaves_out_crawler_fingerprints_and_needs_new_documents():
@@ -160,7 +162,7 @@ def test_google_share_leaves_out_crawler_fingerprints_and_needs_new_documents():
     doc = _doc(DAY0, {organic_bot: (40, 0), organic_human: (20, 12)},
                {("A", organic_bot): 10, ("A", organic_human): 20, ("A", BOT): 10},
                google={("A", organic_bot): 10, ("A", organic_human): 8})
-    crawler, google = landing_shares({DAY0.isoformat(): doc}, [DAY0], RULE, mapping_version="4")
+    crawler, google, engaged = landing_shares({DAY0.isoformat(): doc}, [DAY0], RULE, mapping_version="4")
     assert crawler == {DAY0: {"A": 0.25}}  # BOT (Direct) has no site sessions, so only the organic bot is flagged
     assert google == {DAY0: {"A": pytest.approx(8 / 40)}}
     assert crawler_shares({DAY0.isoformat(): doc}, [DAY0], RULE, mapping_version="4") == crawler

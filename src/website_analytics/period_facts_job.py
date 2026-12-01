@@ -81,13 +81,13 @@ def landing_shares_for(
     records: Mapping[str, list[dict[str, Any]]], *, site: str, store: Path, rule: Path,
     extra: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, dict[date, dict[str, float]]]:
-    """``crawler`` and ``google`` keyword arguments of ``build_period_facts``:
-    suspected crawler and Google organic shares per report line for every day
-    in the daily facts."""
+    """``crawler``, ``google`` and ``crawler_engaged`` keyword arguments of
+    ``build_period_facts``: suspected crawler, Google organic and crawler
+    engaged shares per report line for every day in the daily facts."""
     funnel = records["product_funnel_daily"]
     versions = {str(row["mapping_version"]) for row in funnel}
     if len(versions) != 1:
         raise ValueError(f"daily facts mix product mapping versions: {sorted(versions)}")
     days = {date.fromisoformat(str(row["data_date"])[:10]) for row in records["overview_daily"]}
-    crawler, google = load_landing_shares(store, rule, site=site, days=days, mapping_version=versions.pop(), extra=extra)
-    return {"crawler": crawler, "google": google}
+    crawler, google, engaged = load_landing_shares(store, rule, site=site, days=days, mapping_version=versions.pop(), extra=extra)
+    return {"crawler": crawler, "google": google, "crawler_engaged": engaged}
