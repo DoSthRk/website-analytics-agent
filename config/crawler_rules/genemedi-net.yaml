@@ -5,8 +5,17 @@
 # max_engaged_rate of them. Checked on 2025-07..2026-11: results barely move
 # between 20/10% and 50/2%, and Cloudflare traced the largest group to cloud
 # networks. It is a lower bound: small scattered crawlers stay in.
+# A fingerprint matching a signature is crawler traffic regardless of volume and
+# engagement.
 site: genemedi-net
-version: "2026-11-26.1"
+version: "2026-11-30.1"
 window_days: 28
 min_sessions: 30
 max_engaged_rate: 0.05
+signatures:
+  # Macs have no square screen. Seen 2026-03..11 as Direct traffic from Singapore,
+  # Vietnam, Bangladesh, Pakistan and Jordan with 7-15% engaged sessions, so the
+  # rate test above missed it (up to 62% of crawler-free product landing in 2026-10).
+  - screenResolution: 1366x1366
+    browser: Chrome
+    operatingSystem: Macintosh

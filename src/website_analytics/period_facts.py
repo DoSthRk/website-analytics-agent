@@ -108,7 +108,7 @@ BOT_NOTE = "受爬虫流量影响，仅展示，不触发异常提醒"
 # The two session ratios use this cleaned count. They do not alert while the
 # cleaned series is being watched; small scattered crawlers are still in it.
 CLEAN_SOURCE = "ga4_product_landing_clean_sessions"
-CLEAN_NOTE = "已剔除疑似爬虫（近28天同一访问指纹≥30次会话且有效会话≤5%），是下限估计；观察期内不触发异常提醒"
+CLEAN_NOTE = "已剔除疑似爬虫（近28天同一访问指纹≥30次会话且有效会话≤5%，或屏幕 1366×1366 的 Chrome/Mac），是下限估计；观察期内不触发异常提醒"
 # Google organic product landing sessions (crawlers left out): the stored landing
 # count times the Google organic share of the same GA4 fingerprint report.
 GOOGLE_SOURCE = "ga4_product_landing_google_organic_sessions"

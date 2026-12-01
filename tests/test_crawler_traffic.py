@@ -18,6 +18,7 @@ from website_analytics.crawler_traffic import (
 RULE = CrawlerRule("t", window_days=7, min_sessions=30, max_engaged_rate=0.05)
 BOT = ("Direct", "Singapore", "Singapore", "1280x1200", "Chrome", "Windows")
 HUMAN = ("Organic Search", "Germany", "Berlin", "1920x1080", "Chrome", "Windows")
+SQUARE = ("Direct", "Singapore", "Singapore", "1366x1366", "Chrome", "Macintosh")
 DAY0 = date(2026, 11, 1)
 
 
@@ -123,12 +124,34 @@ def test_monthly_summary_reports_share():
 def test_repository_rule_loads_and_rejects_other_sites(tmp_path):
     rule = load_crawler_rule("config/crawler_rules/genemedi-net.yaml", "genemedi-net")
     assert (rule.window_days, rule.min_sessions, rule.max_engaged_rate) == (28, 30, 0.05)
+    assert rule.matches(SQUARE) and not rule.matches(HUMAN) and not rule.matches(BOT)
     with pytest.raises(ValueError, match="another site"):
         load_crawler_rule("config/crawler_rules/genemedi-net.yaml", "other")
     bad = tmp_path / "rule.yaml"
     bad.write_text("site: genemedi-net\nversion: x\nwindow_days: 3\nmin_sessions: 30\nmax_engaged_rate: 0.05\n")
     with pytest.raises(ValueError, match="7-62 day window"):
         load_crawler_rule(bad, "genemedi-net")
+    base = "site: genemedi-net\nversion: x\nwindow_days: 28\nmin_sessions: 30\nmax_engaged_rate: 0.05\n"
+    for signatures, message in (("signatures:\n  - colour: red\n", "one or more of"),
+                                ("signatures:\n  - country: Singapore\n", "device trait"),
+                                ("signatures: {}\n", "must be a list")):
+        bad.write_text(base + signatures)
+        with pytest.raises(ValueError, match=message):
+            load_crawler_rule(bad, "genemedi-net")
+
+
+def test_signature_flags_a_fingerprint_whatever_its_volume_and_engagement():
+    # A few well-engaged sessions: the rate test would never flag them.
+    doc = _doc(DAY0, {SQUARE: (8, 3), HUMAN: (40, 25)}, {("A", SQUARE): 5, ("A", HUMAN): 15},
+               google={("A", ("Organic Search", *SQUARE[1:])): 2, ("A", HUMAN): 6})
+    docs = {DAY0.isoformat(): doc}
+    assert crawler_shares(docs, [DAY0], RULE, mapping_version="4") == {DAY0: {"A": 0.0}}
+    rule = CrawlerRule("t", window_days=7, min_sessions=30, max_engaged_rate=0.05,
+                       signatures=(((3, "1366x1366"), (4, "Chrome"), (5, "Macintosh")),))
+    assert crawler_shares(docs, [DAY0], rule, mapping_version="4") == {DAY0: {"A": 0.25}}
+    # The Google row is matched on its own fingerprint, even without a site-wide row for it.
+    _, google = landing_shares(docs, [DAY0], rule, mapping_version="4")
+    assert google == {DAY0: {"A": pytest.approx(6 / 20)}}
 
 
 def test_google_share_leaves_out_crawler_fingerprints_and_needs_new_documents():

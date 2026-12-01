@@ -6,6 +6,10 @@ crawler traffic when, over the trailing window (that day and the days before
 it), it has at least ``min_sessions`` sessions and an engaged-session rate at
 or below ``max_engaged_rate``. Real visitors engage 55-65% of the time on
 genemedi.net; dozens of sessions with almost no engagement are not people.
+A fingerprint matching one of the rule's ``signatures`` (device traits no
+visitor has, such as a square screen on a Mac) is crawler traffic whatever its
+volume or engagement: some headless crawlers are counted as engaged often
+enough to pass the rate test.
 The window is trailing, not the calendar month, so early-month days are judged
 on enough history and a finished day does not change when the month goes on.
 
@@ -16,10 +20,10 @@ the two GA4 reports do not always agree on the total (in late 2025 the stored
 daily landing-page report has a third fewer sessions than the fingerprint
 report), and subtracting one report's count from the other's would overshoot.
 
-The same report also gives the Google organic share: product landing sessions
-from the Organic Search channel with session source ``google`` (not Bing,
-Baidu or search.google.com), crawler fingerprints left out, divided by all
-product landing sessions in the report. Both shares come from one report, so
+The fingerprint report's date range also gives the Google organic share:
+product landing sessions with source / medium ``google / organic`` (a second
+report, see GOOGLE_DIMENSIONS), crawler fingerprints left out, divided by all
+product landing sessions in the fingerprint report. Both shares come from one report, so
 they add up consistently when applied to the stored landing count.
 
 The GA4 fingerprint report is saved per data date: the site-wide totals per
@@ -72,9 +76,29 @@ class CrawlerRule:
     window_days: int
     min_sessions: float
     max_engaged_rate: float
+    # Each signature is ((FINGERPRINT_DIMENSIONS index, value), ...); all pairs must match.
+    signatures: tuple[tuple[tuple[int, str], ...], ...] = ()
 
     def flags(self, sessions: float, engaged: float) -> bool:
         return sessions >= self.min_sessions and engaged <= self.max_engaged_rate * sessions
+
+    def matches(self, key: Fingerprint) -> bool:
+        return any(all(key[index] == value for index, value in signature) for signature in self.signatures)
+
+
+def _signatures(items: Any) -> tuple[tuple[tuple[int, str], ...], ...]:
+    if items is None:
+        return ()
+    if not isinstance(items, list):
+        raise ValueError("crawler rule signatures must be a list")
+    signatures = []
+    for item in items:
+        if not isinstance(item, dict) or not item or not set(item) <= set(FINGERPRINT_DIMENSIONS):
+            raise ValueError(f"a crawler signature needs one or more of {FINGERPRINT_DIMENSIONS}")
+        if set(item) <= {"sessionDefaultChannelGroup", "country", "city"}:
+            raise ValueError("a crawler signature must name a device trait (screen, browser or OS)")
+        signatures.append(tuple(sorted((FINGERPRINT_DIMENSIONS.index(name), str(value)) for name, value in item.items())))
+    return tuple(signatures)
 
 
 def load_crawler_rule(path: Path, site: str) -> CrawlerRule:
@@ -86,6 +110,7 @@ def load_crawler_rule(path: Path, site: str) -> CrawlerRule:
         window_days=int(document["window_days"]),
         min_sessions=float(document["min_sessions"]),
         max_engaged_rate=float(document["max_engaged_rate"]),
+        signatures=_signatures(document.get("signatures")),
     )
     if not rule.version or not 7 <= rule.window_days <= 62 or rule.min_sessions < 1 or not 0 <= rule.max_engaged_rate < 1:
         raise ValueError("crawler rule needs a version, a 7-62 day window, min_sessions >= 1 and a rate in [0, 1)")
@@ -230,6 +255,12 @@ def _flagged_days(
         day += timedelta(days=1)
 
 
+def _is_crawler(entry: Sequence[Any], flagged: set[Fingerprint], rule: CrawlerRule) -> bool:
+    """A product or Google row [line, *fingerprint, sessions, engaged] from crawler traffic."""
+    key = tuple(entry[1:-2])
+    return key in flagged or rule.matches(key)
+
+
 def landing_shares(
     documents: Mapping[str, Mapping[str, Any]],
     days: Iterable[date],
@@ -261,11 +292,11 @@ def landing_shares(
         for entry in document["product"]:
             line = totals[str(entry[0])]
             line[0] += float(entry[-2])
-            if tuple(entry[1:-2]) in flagged:
+            if _is_crawler(entry, flagged, rule):
                 line[1] += float(entry[-2])
         organic: dict[str, float] = defaultdict(float)
         for entry in document["google"]:
-            if tuple(entry[1:-2]) not in flagged:
+            if not _is_crawler(entry, flagged, rule):
                 organic[str(entry[0])] += float(entry[-2])
         if set(organic) - set(totals):
             raise ValueError(f"Google organic rows for {day} name lines without product sessions")
@@ -295,7 +326,7 @@ def crawler_shares(
         for entry in documents[day.isoformat()]["product"]:
             line = totals[str(entry[0])]
             line[0] += float(entry[-2])
-            if tuple(entry[1:-2]) in flagged:
+            if _is_crawler(entry, flagged, rule):
                 line[1] += float(entry[-2])
         result[day] = {line: bot / total for line, (total, bot) in totals.items() if total > 0}
     return result
