@@ -1,0 +1,11 @@
+[Unit]
+Description=Snapshot the watched product pages once a day, outside the sync and period refresh hours
+
+[Timer]
+OnCalendar=*-*-* 04:10:00 Asia/Shanghai
+RandomizedDelaySec=10m
+Persistent=true
+Unit=website-analytics-page-snapshots.service
+
+[Install]
+WantedBy=timers.target
